@@ -1,0 +1,47 @@
+name: Step 0 # Start Exercise
+
+on:
+  workflow_dispatch:
+  push:
+
+permissions: {}
+
+concurrency:
+  group: skills-exercise-${{ github.repository }}
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  start_exercise:
+    if: >-
+      ${{ !github.event.repository.is_template &&
+          (github.event_name == 'workflow_dispatch' ||
+           github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+    env:
+      EXERCISE_ISSUE_TITLE: "Exercise: GitHub Actions Fundamentals: Build Your Python CI"
+    steps:
+      - name: Checkout exercise content
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Get response templates
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: skills/exercise-toolkit
+          path: exercise-toolkit
+          ref: v0.9.3
+          persist-credentials: false
+      - name: Start the exercise without overwriting files
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const progress = require('./.github/scripts/exercise-progress.cjs');
+            await progress.startOrRecover({
+              github, context, core, title: process.env.EXERCISE_ISSUE_TITLE
+            });

@@ -1,0 +1,155 @@
+name: Step 3 # Last step of the exercise
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: >-
+    ${{ github.event.comment.user.login == github.event.repository.owner.login &&
+        github.event.comment.body == 'check step 3' &&
+        format('skills-exercise-{0}', github.repository) ||
+        format('skills-ignored-{0}', github.run_id) }}
+  queue: max
+  cancel-in-progress: false
+
+env:
+  REVIEW_FILE: .github/steps/x-review.md
+
+jobs:
+  find_exercise:
+    name: Find Exercise Issue
+    if: >-
+      ${{ github.event.issue.pull_request == null &&
+          github.event.comment.user.login == github.event.repository.owner.login &&
+          github.event.comment.body == 'check step 3' &&
+          (github.event.issue.title == 'Exercise: GitHub Actions Fundamentals: Build Your Python CI' ||
+           contains(github.event.issue.body, '<!-- skills-exercise-instance -->')) }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      issue-number: ${{ steps.issue.outputs.number }}
+      issue-url: ${{ steps.issue.outputs.url }}
+    steps:
+      - id: issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            core.setOutput('number', String(context.payload.issue.number));
+            core.setOutput('url', context.payload.issue.html_url);
+
+  check_step_work:
+    name: Check step work
+    needs: [find_exercise]
+    if: ${{ format('{0}', github.event.issue.number) == needs.find_exercise.outputs.issue-number }}
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/_grade.yml
+    with:
+      step: 3
+      language: python
+      issue-number: ${{ needs.find_exercise.outputs.issue-number }}
+
+  post_review_content:
+    name: Post the review
+    needs: [find_exercise, check_step_work]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      ISSUE_NUMBER: ${{ needs.find_exercise.outputs.issue-number }}
+    steps:
+      - name: Checkout lesson content
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Get response templates
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: skills/exercise-toolkit
+          path: exercise-toolkit
+          ref: v0.9.3
+          persist-credentials: false
+      - name: Post the review once
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const progress = require('./.github/scripts/exercise-progress.cjs');
+            await progress.postReview({
+              github, context, issueNumber: Number(process.env.ISSUE_NUMBER),
+              reviewFile: process.env.REVIEW_FILE
+            });
+
+  finish_exercise:
+    name: Finish Exercise
+    needs: [find_exercise, check_step_work, post_review_content]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      ISSUE_NUMBER: ${{ needs.find_exercise.outputs.issue-number }}
+      ISSUE_REPOSITORY: ${{ github.repository }}
+    steps:
+      - name: Checkout exercise scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Get response templates
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: skills/exercise-toolkit
+          path: exercise-toolkit
+          ref: v0.9.3
+          persist-credentials: false
+      - name: Make the completion image accessible and mark the template
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            require('./.github/scripts/exercise-progress.cjs').prepareCompletionTemplate();
+      - name: Find an existing completion comment
+        id: completion
+        uses: peter-evans/find-comment@b30e6a3c0ed37e7c023ccd3f1db5c6c0b0c23aad # v4
+        with:
+          repository: ${{ env.ISSUE_REPOSITORY }}
+          issue-number: ${{ env.ISSUE_NUMBER }}
+          comment-author: github-actions[bot]
+          body-includes: skills-exercise-completed
+          direction: last
+      - name: Post completion once
+        if: ${{ steps.completion.outputs.comment-id == '' }}
+        uses: GrantBirki/comment@608e41b19bc973020ec0e189ebfdae935d7fe0cc # v2.1.1
+        with:
+          repository: ${{ env.ISSUE_REPOSITORY }}
+          issue-number: ${{ env.ISSUE_NUMBER }}
+          file: exercise-toolkit/markdown-templates/step-feedback/exercise-finished.md
+          vars: |
+            login: ${{ github.actor }}
+            repo_full_name: ${{ github.repository }}
+            readme_updated: false
+      - name: Close the exercise issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const progress = require('./.github/scripts/exercise-progress.cjs');
+            await progress.closeIssue({ github, context, issueNumber: Number(process.env.ISSUE_NUMBER) });
+
+  disable_final_step:
+    name: Disable the completed step
+    needs: [check_step_work, finish_exercise]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Disable step 3
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            await github.rest.actions.disableWorkflow({ ...context.repo, workflow_id: '3-step.yml' });

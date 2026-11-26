@@ -1,0 +1,154 @@
+name: Grade exercise step
+
+on:
+  workflow_call:
+    inputs:
+      step:
+        required: true
+        type: number
+      language:
+        required: true
+        type: string
+      issue-number:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  evaluate:
+    name: Evaluate the learner's work
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    env:
+      EXERCISE_LANGUAGE: ${{ inputs.language }}
+      CHECK_STEP: ${{ inputs.step }}
+    outputs:
+      configuration: ${{ steps.configuration.outcome }}
+      current_run: ${{ steps.current_run.outcome }}
+      recovery: ${{ steps.recovery.outcome }}
+      security: ${{ steps.security.outcome }}
+    steps:
+      - name: Checkout the submitted commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the CI configuration
+        id: configuration
+        continue-on-error: true
+        run: ruby .github/scripts/check-exercise.rb workflow
+      - name: Check the current passing run
+        id: current_run
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ruby .github/scripts/check-exercise.rb current-run "$CHECK_STEP"
+      - name: Check the failure and recovery
+        id: recovery
+        if: ${{ inputs.step == 2 }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ruby .github/scripts/check-exercise.rb recovery
+      - name: Check workflow hardening
+        id: security
+        if: ${{ inputs.step == 3 }}
+        continue-on-error: true
+        run: ruby .github/scripts/check-exercise.rb security
+      - name: Fail if a check did not pass
+        if: ${{ contains(steps.*.outcome, 'failure') }}
+        run: exit 1
+
+  report:
+    name: Share feedback
+    needs: [evaluate]
+    if: ${{ always() && needs.evaluate.result != 'skipped' && needs.evaluate.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      ISSUE_NUMBER: ${{ inputs.issue-number }}
+      ISSUE_REPOSITORY: ${{ github.repository }}
+    steps:
+      - name: Get response templates
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: skills/exercise-toolkit
+          path: exercise-toolkit
+          ref: v0.9.3
+          persist-credentials: false
+      - name: Mark feedback for this step
+        env:
+          CHECK_STEP: ${{ inputs.step }}
+        run: printf '\n<!-- skills-feedback-step-%s -->\n' "$CHECK_STEP" >> exercise-toolkit/markdown-templates/step-feedback/step-results-table.md
+      - name: Find the progress comment
+        id: progress
+        uses: peter-evans/find-comment@b30e6a3c0ed37e7c023ccd3f1db5c6c0b0c23aad # v4
+        with:
+          repository: ${{ env.ISSUE_REPOSITORY }}
+          issue-number: ${{ env.ISSUE_NUMBER }}
+          comment-author: github-actions[bot]
+          body-includes: skills-feedback-step-${{ inputs.step }}
+          direction: last
+      - name: Report step 1 results
+        if: ${{ inputs.step == 1 }}
+        uses: GrantBirki/comment@608e41b19bc973020ec0e189ebfdae935d7fe0cc # v2.1.1
+        with:
+          repository: ${{ env.ISSUE_REPOSITORY }}
+          issue-number: ${{ env.ISSUE_NUMBER }}
+          comment-id: ${{ steps.progress.outputs.comment-id }}
+          edit-mode: replace
+          file: exercise-toolkit/markdown-templates/step-feedback/step-results-table.md
+          vars: |
+            step_number: 1
+            results_table:
+              - description: "The workflow has the requested events, permissions, runner, actions, and test command."
+                passed: ${{ needs.evaluate.outputs.configuration == 'success' }}
+              - description: "The current commit has a successful CI run that executed the tests."
+                passed: ${{ needs.evaluate.outputs.current_run == 'success' }}
+            tips:
+              - "Review the workflow and the Actions tab, then comment check step 1 again."
+      - name: Report step 2 results
+        if: ${{ inputs.step == 2 }}
+        uses: GrantBirki/comment@608e41b19bc973020ec0e189ebfdae935d7fe0cc # v2.1.1
+        with:
+          repository: ${{ env.ISSUE_REPOSITORY }}
+          issue-number: ${{ env.ISSUE_NUMBER }}
+          comment-id: ${{ steps.progress.outputs.comment-id }}
+          edit-mode: replace
+          file: exercise-toolkit/markdown-templates/step-feedback/step-results-table.md
+          vars: |
+            step_number: 2
+            results_table:
+              - description: "The CI workflow still has the requested configuration."
+                passed: ${{ needs.evaluate.outputs.configuration == 'success' }}
+              - description: "The current commit has a successful CI run that executed the tests."
+                passed: ${{ needs.evaluate.outputs.current_run == 'success' }}
+              - description: "The added test failed in an earlier commit and was kept for the fix."
+                passed: ${{ needs.evaluate.outputs.recovery == 'success' }}
+            tips:
+              - "Keep the new test unchanged, wait for both runs to finish, then comment check step 2 again."
+      - name: Report step 3 results
+        if: ${{ inputs.step == 3 }}
+        uses: GrantBirki/comment@608e41b19bc973020ec0e189ebfdae935d7fe0cc # v2.1.1
+        with:
+          repository: ${{ env.ISSUE_REPOSITORY }}
+          issue-number: ${{ env.ISSUE_NUMBER }}
+          comment-id: ${{ steps.progress.outputs.comment-id }}
+          edit-mode: replace
+          file: exercise-toolkit/markdown-templates/step-feedback/step-results-table.md
+          vars: |
+            step_number: 3
+            results_table:
+              - description: "The CI workflow still has the requested configuration."
+                passed: ${{ needs.evaluate.outputs.configuration == 'success' }}
+              - description: "The current commit has a successful CI run that executed the tests."
+                passed: ${{ needs.evaluate.outputs.current_run == 'success' }}
+              - description: "The workflow uses the supplied commit SHAs and does not persist checkout credentials."
+                passed: ${{ needs.evaluate.outputs.security == 'success' }}
+            tips:
+              - "Review the action references and checkout settings, then comment check step 3 again."

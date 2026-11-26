@@ -1,0 +1,89 @@
+name: Step 1
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: >-
+    ${{ github.event.comment.user.login == github.event.repository.owner.login &&
+        github.event.comment.body == 'check step 1' &&
+        format('skills-exercise-{0}', github.repository) ||
+        format('skills-ignored-{0}', github.run_id) }}
+  queue: max
+  cancel-in-progress: false
+
+env:
+  STEP_2_FILE: .github/steps/2-step.md
+
+jobs:
+  find_exercise:
+    name: Find Exercise Issue
+    if: >-
+      ${{ github.event.issue.pull_request == null &&
+          github.event.comment.user.login == github.event.repository.owner.login &&
+          github.event.comment.body == 'check step 1' &&
+          (github.event.issue.title == 'Exercise: GitHub Actions Fundamentals: Build Your Python CI' ||
+           contains(github.event.issue.body, '<!-- skills-exercise-instance -->')) }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      issue-number: ${{ steps.issue.outputs.number }}
+      issue-url: ${{ steps.issue.outputs.url }}
+    steps:
+      - id: issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            core.setOutput('number', String(context.payload.issue.number));
+            core.setOutput('url', context.payload.issue.html_url);
+
+  check_step_work:
+    name: Check step work
+    needs: [find_exercise]
+    if: ${{ format('{0}', github.event.issue.number) == needs.find_exercise.outputs.issue-number }}
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/_grade.yml
+    with:
+      step: 1
+      language: python
+      issue-number: ${{ needs.find_exercise.outputs.issue-number }}
+
+  post_next_step_content:
+    name: Post the next lesson
+    needs: [find_exercise, check_step_work]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+      issues: write
+    env:
+      ISSUE_NUMBER: ${{ needs.find_exercise.outputs.issue-number }}
+    steps:
+      - name: Checkout lesson content
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Get response templates
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: skills/exercise-toolkit
+          path: exercise-toolkit
+          ref: v0.9.3
+          persist-credentials: false
+      - name: Safely advance to the next lesson
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const progress = require('./.github/scripts/exercise-progress.cjs');
+            await progress.transition({
+              github, context, core, issueNumber: Number(process.env.ISSUE_NUMBER), step: 1,
+              lessonFile: process.env.STEP_2_FILE
+            });
+
